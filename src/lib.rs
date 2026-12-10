@@ -31,6 +31,11 @@ pub enum QuantumProgramSerializationFormat {
     // 1000+ is the Aqora-custom range; values below are reserved for the spec.
     TketCircuitJsonV1 = 1000,
     HugrV1 = 1001,
+    /// A kickmix circuit in kickmix's text format (`.kmx`, version 2), as is.
+    KickmixKmxV2 = 1002,
+    /// A kickmix circuit in kickmix's binary format (`.kmb`, version 2),
+    /// base64-encoded: see [`Serialization::from_bytes`].
+    KickmixKmbV2 = 1003,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize_repr, Serialize_repr, Eq, PartialEq)]
@@ -56,6 +61,13 @@ pub enum QuantumProgramResultSerializationFormat {
     QirLabeledResultV1 = 1001,
     /// Quantinuum's QSYS shot results (hugr `QsysResult`) as a JSON array.
     QsysResultJsonV1 = 1002,
+    /// The shots of a kickmix simulation as JSON: each register's value
+    /// before and after, and each shot's phase, as `kickmix sample` tabulates
+    /// them.
+    KickmixSampleResultJsonV1 = 1003,
+    /// The outcome of fuzzing a kickmix circuit against a verifier, as JSON:
+    /// the shots run, how many of them failed, and the first failures.
+    KickmixFuzzResultJsonV1 = 1004,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize_repr, Serialize_repr, Eq, PartialEq)]
@@ -130,6 +142,27 @@ impl<T> Serialization<T> {
             serialization_format: format,
             compression_format: CompressionFormat::None,
             serialization: value.into(),
+        }
+    }
+
+    /// A binary payload, such as a kickmix `.kmb` circuit: `serialization`
+    /// holds its bytes base64-encoded, uncompressed.
+    #[inline]
+    pub fn from_bytes(bytes: impl AsRef<[u8]>, format: T) -> Self {
+        Self::new(BASE64.encode(bytes), format)
+    }
+
+    /// The bytes of a binary payload made by [`from_bytes`](Self::from_bytes),
+    /// whatever its compression.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        match self.compression_format {
+            CompressionFormat::None => Ok(BASE64.decode(&self.serialization)?),
+            CompressionFormat::ZlibBase64V1 => {
+                Ok(BASE64.decode(decompress_zlib_base64(&self.serialization)?)?)
+            }
+            CompressionFormat::UnknownCompressionFormat => Err(
+                CompressionError::UnknownCompressionFormat(self.compression_format),
+            ),
         }
     }
 
@@ -346,6 +379,83 @@ mod tests {
             serde_json::to_string(&WasmModuleSerializationFormat::WasmV1).unwrap(),
             "1000"
         );
+        assert_eq!(
+            serde_json::to_string(&QuantumProgramSerializationFormat::KickmixKmxV2).unwrap(),
+            "1002"
+        );
+        assert_eq!(
+            serde_json::to_string(&QuantumProgramSerializationFormat::KickmixKmbV2).unwrap(),
+            "1003"
+        );
+        assert_eq!(
+            serde_json::to_string(
+                &QuantumProgramResultSerializationFormat::KickmixSampleResultJsonV1
+            )
+            .unwrap(),
+            "1003"
+        );
+        assert_eq!(
+            serde_json::to_string(
+                &QuantumProgramResultSerializationFormat::KickmixFuzzResultJsonV1
+            )
+            .unwrap(),
+            "1004"
+        );
+    }
+
+    /// The start of every `.kmb` file: its magic bytes, then version 2.
+    const KMB_HEAD: [u8; 20] = [
+        0xd7, 0x50, 0xc7, 0xd5, 0xc3, 0x29, 0xd3, 0x26, 0xe3, 0xcc, 0x9f, 0x68, 0x34, 0xf2, 0xb8,
+        0xbf, 0x02, 0x00, 0x00, 0x00,
+    ];
+
+    #[test]
+    fn round_trips_kickmix_text_circuit() {
+        let kmx = "CCX q0 q1 q2\nCX q0 q1\nX q0\n";
+        let plain = QuantumProgram::new(kmx, QuantumProgramSerializationFormat::KickmixKmxV2);
+        let compressed = plain
+            .to_compression(CompressionFormat::ZlibBase64V1)
+            .unwrap();
+        let json = compressed.to_json_str().unwrap();
+        let parsed = QuantumProgram::from_json_str(&json).unwrap();
+        assert_eq!(
+            parsed.serialization_format,
+            QuantumProgramSerializationFormat::KickmixKmxV2
+        );
+        assert_eq!(
+            parsed
+                .to_compression(CompressionFormat::None)
+                .unwrap()
+                .serialization,
+            kmx
+        );
+    }
+
+    #[test]
+    fn round_trips_kickmix_binary_circuit() {
+        let plain =
+            QuantumProgram::from_bytes(KMB_HEAD, QuantumProgramSerializationFormat::KickmixKmbV2);
+        assert_eq!(plain.compression_format, CompressionFormat::None);
+        assert_eq!(plain.to_bytes().unwrap(), KMB_HEAD);
+
+        let compressed = plain
+            .to_compression(CompressionFormat::ZlibBase64V1)
+            .unwrap();
+        let parsed = QuantumProgram::from_json_str(&compressed.to_json_str().unwrap()).unwrap();
+        assert_eq!(
+            parsed.serialization_format,
+            QuantumProgramSerializationFormat::KickmixKmbV2
+        );
+        assert_eq!(parsed.to_bytes().unwrap(), KMB_HEAD);
+    }
+
+    #[test]
+    fn to_bytes_rejects_what_is_not_base64() {
+        let text = QuantumProgram::new(
+            "CCX q0 q1 q2",
+            QuantumProgramSerializationFormat::KickmixKmxV2,
+        );
+        assert!(matches!(text.to_bytes(), Err(CompressionError::Base64(_))));
     }
 
     fn model(wasm_module: Option<WasmModule>) -> QuantumComputationModel {
