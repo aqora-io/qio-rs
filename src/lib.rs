@@ -65,8 +65,10 @@ pub enum QuantumProgramResultSerializationFormat {
     /// before and after, and each shot's phase, as `kickmix sample` tabulates
     /// them.
     KickmixSampleResultJsonV1 = 1003,
-    /// The outcome of fuzzing a kickmix circuit against a verifier, as JSON:
-    /// the shots run, how many of them failed, and the first failures.
+    /// The check of kickmix circuits by a WebAssembly verifier, as JSON: the
+    /// verifier's verdict and score, the shots run and how many failed, the
+    /// first failures, and the tally that merges the checks of consecutive
+    /// ranges of shots.
     KickmixFuzzResultJsonV1 = 1004,
 }
 
