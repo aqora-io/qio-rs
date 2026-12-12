@@ -82,6 +82,15 @@ pub enum WasmModuleSerializationFormat {
     WasmV1 = 1000,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize_repr, Serialize_repr, Eq, PartialEq)]
+#[repr(u16)]
+pub enum ModelDataSerializationFormat {
+    #[serde(other)]
+    UnknownSerializationFormat = 0,
+    /// Bytes for the model's verifier to read, base64-encoded.
+    BytesV1 = 1000,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Serialization<T> {
     pub compression_format: CompressionFormat,
@@ -209,6 +218,7 @@ pub type QuantumProgram = Serialization<QuantumProgramSerializationFormat>;
 pub type QuantumNoiseModel = Serialization<QuantumNoiseModelSerializationFormat>;
 pub type QuantumProgramResult = Serialization<QuantumProgramResultSerializationFormat>;
 pub type WasmModule = Serialization<WasmModuleSerializationFormat>;
+pub type ModelData = Serialization<ModelDataSerializationFormat>;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct ClientData {
@@ -230,6 +240,8 @@ pub struct QuantumComputationModel {
     pub backend: Option<BackendData>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wasm_module: Option<WasmModule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<ModelData>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -294,6 +306,7 @@ impl_json_helpers!(
     QuantumComputationParameters,
     QuantumProgramResult,
     WasmModule,
+    ModelData,
 );
 
 #[cfg(test)]
@@ -382,6 +395,10 @@ mod tests {
             "1000"
         );
         assert_eq!(
+            serde_json::to_string(&ModelDataSerializationFormat::BytesV1).unwrap(),
+            "1000"
+        );
+        assert_eq!(
             serde_json::to_string(&QuantumProgramSerializationFormat::KickmixKmxV2).unwrap(),
             "1002"
         );
@@ -460,7 +477,7 @@ mod tests {
         assert!(matches!(text.to_bytes(), Err(CompressionError::Base64(_))));
     }
 
-    fn model(wasm_module: Option<WasmModule>) -> QuantumComputationModel {
+    fn model(wasm_module: Option<WasmModule>, data: Option<ModelData>) -> QuantumComputationModel {
         QuantumComputationModel {
             programs: vec![QuantumProgram::new(
                 "OPENQASM 3.0;",
@@ -470,16 +487,18 @@ mod tests {
             client: None,
             backend: None,
             wasm_module,
+            data,
         }
     }
 
     #[test]
-    fn omits_absent_wasm_module() {
-        let json = model(None).to_json_str().unwrap();
+    fn omits_absent_wasm_module_and_data() {
+        let json = model(None, None).to_json_str().unwrap();
         assert!(!json.contains("wasm_module"));
+        assert!(!json.contains("data"));
         assert_eq!(
             QuantumComputationModel::from_json_str(&json).unwrap(),
-            model(None)
+            model(None, None)
         );
     }
 
@@ -488,7 +507,7 @@ mod tests {
         let wasm_module = WasmModule::new("AGFzbQEAAAA=", WasmModuleSerializationFormat::WasmV1)
             .to_compression(CompressionFormat::ZlibBase64V1)
             .unwrap();
-        let with_module = model(Some(wasm_module));
+        let with_module = model(Some(wasm_module), None);
         let parsed =
             QuantumComputationModel::from_json_str(&with_module.to_json_str().unwrap()).unwrap();
         assert_eq!(parsed, with_module);
@@ -500,6 +519,26 @@ mod tests {
                 .unwrap()
                 .serialization,
             "AGFzbQEAAAA="
+        );
+    }
+
+    #[test]
+    fn round_trips_data() {
+        let data = ModelData::new("UEsDBA==", ModelDataSerializationFormat::BytesV1)
+            .to_compression(CompressionFormat::ZlibBase64V1)
+            .unwrap();
+        let with_data = model(None, Some(data));
+        let parsed =
+            QuantumComputationModel::from_json_str(&with_data.to_json_str().unwrap()).unwrap();
+        assert_eq!(parsed, with_data);
+        assert_eq!(
+            parsed
+                .data
+                .unwrap()
+                .to_compression(CompressionFormat::None)
+                .unwrap()
+                .serialization,
+            "UEsDBA=="
         );
     }
 
@@ -549,6 +588,10 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<WasmModuleSerializationFormat>("1001").unwrap(),
             WasmModuleSerializationFormat::UnknownSerializationFormat
+        );
+        assert_eq!(
+            serde_json::from_str::<ModelDataSerializationFormat>("1001").unwrap(),
+            ModelDataSerializationFormat::UnknownSerializationFormat
         );
         // I believe compression may stay strict
         assert!(serde_json::from_str::<CompressionFormat>("3").is_err());
