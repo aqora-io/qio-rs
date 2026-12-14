@@ -101,10 +101,6 @@ pub struct Serialization<T> {
 #[derive(Debug)]
 pub enum CompressionError {
     UnknownCompressionFormat(CompressionFormat),
-    UnsupportedCompressionConversion {
-        from: CompressionFormat,
-        to: CompressionFormat,
-    },
     Base64(base64::DecodeError),
     Io(std::io::Error),
     Utf8(std::string::FromUtf8Error),
@@ -115,9 +111,6 @@ impl std::fmt::Display for CompressionError {
         match self {
             Self::UnknownCompressionFormat(format) => {
                 write!(f, "unknown compression format: {format:?}")
-            }
-            Self::UnsupportedCompressionConversion { from, to } => {
-                write!(f, "unsupported compression conversion: {from:?} -> {to:?}")
             }
             Self::Base64(err) => write!(f, "invalid base64 payload: {err}"),
             Self::Io(err) => write!(f, "compression I/O error: {err}"),
@@ -495,7 +488,7 @@ mod tests {
     fn omits_absent_wasm_module_and_data() {
         let json = model(None, None).to_json_str().unwrap();
         assert!(!json.contains("wasm_module"));
-        assert!(!json.contains("data"));
+        assert!(!json.contains("\"data\""));
         assert_eq!(
             QuantumComputationModel::from_json_str(&json).unwrap(),
             model(None, None)
@@ -593,7 +586,6 @@ mod tests {
             serde_json::from_str::<ModelDataSerializationFormat>("1001").unwrap(),
             ModelDataSerializationFormat::UnknownSerializationFormat
         );
-        // I believe compression may stay strict
         assert!(serde_json::from_str::<CompressionFormat>("3").is_err());
     }
 }
